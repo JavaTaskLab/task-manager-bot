@@ -1,5 +1,6 @@
 package com.taskmanager.dialog;
 
+import com.taskmanager.dialog.command.CommandType;
 import com.taskmanager.model.*;
 import com.taskmanager.service.TaskService;
 import com.taskmanager.service.UserService;
@@ -20,44 +21,48 @@ public class DialogManager {
         this.userService = userService;
     }
 
-    public String processCommand(Long userId, String input) {
-        if (input == null || input.isBlank()) {
-            return Messages.get("dialog.empty_command");
-        }
-
-        input = input.strip();
-
+    public String processCommand(Long userId, CommandType type, String rawInput) {
         if (userService.findById(userId) == null) {
             userService.getOrCreate(userId, "user_" + userId, null);
         }
 
-        if (input.equals("/start") || input.equals("/help") || input.equals("help")) {
-            return getHelp();
-        }
-
-        String[] parts = input.split("\\s+");
-        String command = parts[0].toLowerCase();
+        String[] parts = (rawInput != null && !rawInput.isBlank())
+                ? rawInput.strip().split("\\s+")
+                : new String[0];
 
         try {
-            return switch (command) {
-                case "create"   -> handleCreate(parts, userId);
-                case "describe" -> handleDescribe(parts, userId);
-                case "assign"   -> handleAssign(parts, userId);
-                case "status"   -> handleStatus(parts, userId);
-                case "my"       -> handleMyTasks(userId);
-                case "deadline" -> handleDeadline(parts, userId);
-                case "overdue"  -> handleOverdue();
-                case "list"     -> handleList();
-                case "show"     -> handleShow(parts);
-                case "subtask"  -> handleSubtask(parts, userId);
-                case "depend"   -> handleDepend(parts, userId);
-                default -> Messages.get("dialog.unknown_command", command);
+            return switch (type) {
+                case START, HELP -> getHelp();
+                case CREATE      -> handleCreate(parts, userId);
+                case DESCRIBE    -> handleDescribe(parts, userId);
+                case ASSIGN      -> handleAssign(parts, userId);
+                case STATUS      -> handleStatus(parts, userId);
+                case MY_TASKS    -> handleMyTasks(userId);
+                case DEADLINE    -> handleDeadline(parts, userId);
+                case OVERDUE     -> handleOverdue();
+                case LIST        -> handleList();
+                case SHOW        -> handleShow(parts);
+                case SUBTASK     -> handleSubtask(parts, userId);
+                case DEPEND      -> handleDepend(parts, userId);
+                case UNKNOWN     -> Messages.get("dialog.unknown_command", parts.length > 0 ? parts[0] : "");
             };
         } catch (Exception e) {
             e.printStackTrace();
             String msg = e.getMessage();
             return Messages.get("dialog.error", msg != null ? msg : e.getClass().getSimpleName());
         }
+    }
+
+    private String getHelp() {
+        return Messages.get("dialog.help", statusList());
+    }
+
+    private String statusList() {
+        StringBuilder sb = new StringBuilder();
+        for (TaskStatus s : TaskStatus.values()) {
+            sb.append(s.name().toLowerCase()).append(", ");
+        }
+        return sb.substring(0, sb.length() - 2);
     }
 
     private String handleCreate(String[] parts, Long userId) {
@@ -75,7 +80,7 @@ public class DialogManager {
                 ? taskService.createTask(title, description, userId)
                 : taskService.createTask(title, userId);
 
-        return (description != null) 
+        return (description != null)
                 ? Messages.get("dialog.create_success_desc", task.id(), task.title(), description)
                 : Messages.get("dialog.create_success", task.id(), task.title());
     }
@@ -201,13 +206,13 @@ public class DialogManager {
     }
 
     private void appendTaskTree(StringBuilder sb, Task task, String prefix,
-                                 boolean isLast, boolean isRoot, List<Task> allTasks) {
+                                boolean isLast, boolean isRoot, List<Task> allTasks) {
 
         String branch = isRoot ? "📌 " : (isLast ? "└── " : "├── ");
         sb.append(prefix).append(branch)
-          .append("#").append(task.id()).append(". ")
-          .append(task.title())
-          .append(" [").append(task.status().getDisplayName()).append("]");
+                .append("#").append(task.id()).append(". ")
+                .append(task.title())
+                .append(" [").append(task.status().getDisplayName()).append("]");
 
         if (task.assigneeId() != null) {
             User u = userService.findById(task.assigneeId());
@@ -245,12 +250,12 @@ public class DialogManager {
 
     private String formatTask(Task t) {
         StringBuilder sb = new StringBuilder();
-        sb.append(Messages.get("dialog.show_header", 
-            t.id(), 
-            t.title(), 
-            t.description() != null ? t.description() : "-",
-            t.status().getDisplayName(),
-            usernameOf(t.creatorId())
+        sb.append(Messages.get("dialog.show_header",
+                t.id(),
+                t.title(),
+                t.description() != null ? t.description() : "-",
+                t.status().getDisplayName(),
+                usernameOf(t.creatorId())
         ));
 
         if (t.assigneeId() != null) {
@@ -299,17 +304,5 @@ public class DialogManager {
     private String usernameOf(Long userId) {
         User u = userService.findById(userId);
         return u != null ? u.username() : "?";
-    }
-
-    private String statusList() {
-        StringBuilder sb = new StringBuilder();
-        for (TaskStatus s : TaskStatus.values()) {
-            sb.append(s.name().toLowerCase()).append(", ");
-        }
-        return sb.substring(0, sb.length() - 2);
-    }
-
-    private String getHelp() {
-        return Messages.get("dialog.help", statusList());
     }
 }
