@@ -1,12 +1,15 @@
 package com.taskmanager;
 
 import com.taskmanager.dialog.DialogManager;
+import com.taskmanager.dialog.command.CommandParser;
+import com.taskmanager.dialog.command.CommandType;
 import com.taskmanager.model.Role;
 import com.taskmanager.model.User;
 import com.taskmanager.service.TaskService;
 import com.taskmanager.service.UserService;
-import com.taskmanager.storage.InMemoryTaskStorage;
-import com.taskmanager.storage.InMemoryUserStorage;
+import com.taskmanager.storage.DatabaseManager;
+import com.taskmanager.storage.PostgresTaskStorage;
+import com.taskmanager.storage.PostgresUserStorage;
 import com.taskmanager.storage.TaskStorage;
 import com.taskmanager.storage.UserStorage;
 import com.taskmanager.util.Messages;
@@ -30,14 +33,19 @@ public class ConsoleApp {
         String localeCode = props.getProperty("bot.locale", "ru");
         Messages.setLocale(localeCode);
 
-        // --- Инициализация ---
-        TaskStorage taskStorage = new InMemoryTaskStorage();
-        UserStorage userStorage = new InMemoryUserStorage();
+        // --- Инициализация БД (PostgreSQL) ---
+        String dbUrl = System.getenv().getOrDefault("DB_URL", props.getProperty("db.url"));
+        String dbUser = System.getenv().getOrDefault("DB_USER", props.getProperty("db.user"));
+        String dbPassword = System.getenv().getOrDefault("DB_PASSWORD", props.getProperty("db.password"));
+
+        DatabaseManager dbManager = new DatabaseManager(dbUrl, dbUser, dbPassword);
+        TaskStorage taskStorage = new PostgresTaskStorage(dbManager.getDataSource());
+        UserStorage userStorage = new PostgresUserStorage(dbManager.getDataSource());
 
         UserService userService = new UserService(userStorage);
         TaskService taskService = new TaskService(taskStorage, userStorage);
 
-        // Демо-пользователи
+        // Демо-пользователи (создадутся только один раз при пустой БД)
         if (userStorage.findAll().isEmpty()) {
             userService.createUser("Aleksa", Role.MANAGER);
             userService.createUser("Petrov", Role.EXECUTOR);
@@ -62,7 +70,8 @@ public class ConsoleApp {
                 break;
             }
 
-            String response = dialogManager.processCommand(currentUser.id(), input);
+            CommandType cmd = CommandParser.fromText(input);
+            String response = dialogManager.processCommand(currentUser.id(), cmd, input);
             System.out.println(response);
         }
     }

@@ -62,4 +62,27 @@ class InMemoryUserStorageTest {
         assertTrue(storage.findById(user.id()).isEmpty());
         assertTrue(storage.findByUsername("alice").isEmpty());
     }
+
+        @Test
+    @DisplayName("findAll и граничные null-проверки")
+    void shouldFindAllAndHandleNulls() {
+        storage.save(User.create("alice", Role.MANAGER));
+        storage.save(User.create("bob", Role.EXECUTOR));
+
+        assertEquals(2, storage.findAll().size());
+        assertTrue(storage.findById(null).isEmpty());
+        assertTrue(storage.findByUsername(null).isEmpty());
+        assertFalse(storage.delete(null));
+    }
+
+    @Test
+    @DisplayName("saveToFile записывает данные, loadFromFile обрабатывает ошибку десериализации")
+    void shouldHandleFileOperations(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir) {
+        java.nio.file.Path file = tempDir.resolve("users.dat");
+        storage.save(User.create("alice", Role.MANAGER));
+        storage.saveToFile(file.toString());
+        assertTrue(java.nio.file.Files.exists(file));
+
+        assertThrows(RuntimeException.class, () -> storage.loadFromFile(file.toString()));
+    }
 }

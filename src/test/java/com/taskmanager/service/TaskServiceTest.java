@@ -257,4 +257,49 @@ class TaskServiceTest {
             assertEquals(2, taskService.getMyTasks(executorId).size());
         }
     }
+
+        @Nested
+    @DisplayName("Дополнительные операции и зависимости")
+    class ExtraOperationsTests {
+
+        @Test
+        @DisplayName("setDescription и setDeadline обновляют задачу")
+        void shouldSetDescriptionAndDeadline() {
+            Task t = taskService.createTask("Тест", managerId);
+            Task withDesc = taskService.setDescription(t.id(), "Подробности", managerId);
+            assertEquals("Подробности", withDesc.description());
+
+            LocalDateTime past = LocalDateTime.now().minusDays(2);
+            Task withDeadline = taskService.setDeadline(t.id(), past, managerId);
+            assertEquals(past, withDeadline.deadline());
+            assertEquals(1, taskService.getOverdueTasks(LocalDateTime.now()).size());
+            assertEquals(1, taskService.getAllTasks().size());
+        }
+
+        @Test
+        @DisplayName("исполнитель не может ставить дедлайн")
+        void executorCannotSetDeadline() {
+            Task t = taskService.createTask("Тест", managerId);
+            assertThrows(PermissionDeniedException.class,
+                    () -> taskService.setDeadline(t.id(), LocalDateTime.now().plusDays(1), executorId));
+        }
+
+        @Test
+        @DisplayName("зависимости блокируют старт задачи и запрещают циклы")
+        void dependenciesBlockStartAndCycles() {
+            Task a = taskService.createTask("A", managerId);
+            Task b = taskService.createTask("B", managerId);
+            taskService.addDependency(b.id(), a.id(), managerId);
+
+            // Нельзя создать обратную зависимость (цикл)
+            assertThrows(IllegalArgumentException.class,
+                    () -> taskService.addDependency(a.id(), b.id(), managerId));
+
+            // Нельзя перевести B в IN_PROGRESS, пока A не DONE
+            taskService.changeStatus(b.id(), TaskStatus.TO_DO, managerId);
+            assertThrows(IllegalStateException.class,
+                    () -> taskService.changeStatus(b.id(), TaskStatus.IN_PROGRESS, managerId));
+        }
+    }
+
 }

@@ -1,5 +1,9 @@
 package com.taskmanager;
 
+import com.taskmanager.storage.DatabaseManager;
+import com.taskmanager.storage.PostgresTaskStorage;
+import com.taskmanager.storage.PostgresUserStorage;
+
 import com.taskmanager.service.TaskService;
 import com.taskmanager.service.UserService;
 import com.taskmanager.storage.InMemoryTaskStorage;
@@ -47,9 +51,15 @@ public class Main {
             return;
         }
 
-        // --- 3. Создаём хранилища ---
-        TaskStorage taskStorage = new InMemoryTaskStorage();
-        UserStorage userStorage = new InMemoryUserStorage();
+        // --- 3. Создаём хранилища (PostgreSQL) ---
+        String dbUrl = System.getenv().getOrDefault("DB_URL", props.getProperty("db.url"));
+        String dbUser = System.getenv().getOrDefault("DB_USER", props.getProperty("db.user"));
+        String dbPassword = System.getenv().getOrDefault("DB_PASSWORD", props.getProperty("db.password"));
+
+        DatabaseManager dbManager = new DatabaseManager(dbUrl, dbUser, dbPassword);
+        TaskStorage taskStorage = new PostgresTaskStorage(dbManager.getDataSource());
+        UserStorage userStorage = new PostgresUserStorage(dbManager.getDataSource());
+
 
         // --- 4. Создаём сервисы ---
         TaskService taskService = new TaskService(taskStorage, userStorage);

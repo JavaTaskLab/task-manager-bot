@@ -1,5 +1,6 @@
 package com.taskmanager.dialog;
 
+import com.taskmanager.dialog.command.CommandParser;
 import com.taskmanager.dialog.command.CommandType;
 import com.taskmanager.model.*;
 import com.taskmanager.service.TaskService;
@@ -19,6 +20,16 @@ public class DialogManager {
     public DialogManager(TaskService taskService, UserService userService) {
         this.taskService = taskService;
         this.userService = userService;
+    }
+
+    /**
+     * Перегрузка для обратной совместимости: старый код (и существующие тесты
+     * DialogManagerTest.java) может вызывать processCommand(userId, rawInput)
+     * без явного указания CommandType.
+     */
+    public String processCommand(Long userId, String rawInput) {
+        CommandType type = CommandParser.fromButtonText(rawInput);
+        return processCommand(userId, type, rawInput);
     }
 
     public String processCommand(Long userId, CommandType type, String rawInput) {
@@ -44,12 +55,14 @@ public class DialogManager {
                 case SHOW        -> handleShow(parts);
                 case SUBTASK     -> handleSubtask(parts, userId);
                 case DEPEND      -> handleDepend(parts, userId);
-                case UNKNOWN     -> Messages.get("dialog.unknown_command", parts.length > 0 ? parts[0] : "");
+                case UNKNOWN     -> Messages.get("dialog.unknown_command",
+                        parts.length > 0 ? parts[0] : "");
             };
         } catch (Exception e) {
             e.printStackTrace();
             String msg = e.getMessage();
-            return Messages.get("dialog.error", msg != null ? msg : e.getClass().getSimpleName());
+            return Messages.get("dialog.error",
+                    msg != null ? msg : e.getClass().getSimpleName());
         }
     }
 
@@ -103,7 +116,9 @@ public class DialogManager {
 
     private List<String> extractQuoted(String input) {
         List<String> result = new ArrayList<>();
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"([^\"]*)\"").matcher(input);
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\"([^\"]*)\"")
+                .matcher(input);
         while (m.find()) {
             result.add(m.group(1));
         }
@@ -149,9 +164,11 @@ public class DialogManager {
 
         StringBuilder sb = new StringBuilder(Messages.get("dialog.my_tasks_header"));
         for (Task t : tasks) {
-            sb.append(Messages.get("dialog.my_tasks_item", t.id(), t.title(), t.status().getDisplayName()));
+            sb.append(Messages.get("dialog.my_tasks_item",
+                    t.id(), t.title(), t.status().getDisplayName()));
             if (t.deadline() != null) {
-                sb.append(Messages.get("dialog.my_tasks_deadline", t.deadline().toLocalDate()));
+                sb.append(Messages.get("dialog.my_tasks_deadline",
+                        t.deadline().toLocalDate()));
             }
             sb.append("\n");
         }
@@ -177,7 +194,8 @@ public class DialogManager {
 
         StringBuilder sb = new StringBuilder(Messages.get("dialog.overdue_header"));
         for (Task t : tasks) {
-            sb.append(Messages.get("dialog.overdue_item", t.id(), t.title(), t.deadline().toLocalDate()));
+            sb.append(Messages.get("dialog.overdue_item",
+                    t.id(), t.title(), t.deadline().toLocalDate()));
             sb.append("\n");
         }
         return sb.toString();
@@ -235,7 +253,8 @@ public class DialogManager {
             allTasks.stream()
                     .filter(t -> t.id().equals(childId))
                     .findFirst()
-                    .ifPresent(child -> appendTaskTree(sb, child, childPrefix, childIsLast, false, allTasks));
+                    .ifPresent(child -> appendTaskTree(
+                            sb, child, childPrefix, childIsLast, false, allTasks));
         }
     }
 
@@ -257,14 +276,16 @@ public class DialogManager {
                 t.status().getDisplayName(),
                 usernameOf(t.creatorId())
         ));
-
         if (t.assigneeId() != null) {
-            sb.append(Messages.get("dialog.show_assignee", usernameOf(t.assigneeId())));
+            sb.append(Messages.get("dialog.show_assignee",
+                    usernameOf(t.assigneeId())));
         }
         if (t.deadline() != null) {
-            sb.append(Messages.get("dialog.show_deadline", t.deadline().toLocalDate()));
+            sb.append(Messages.get("dialog.show_deadline",
+                    t.deadline().toLocalDate()));
         }
-        sb.append(Messages.get("dialog.show_created", t.createdAt().toLocalDate()));
+        sb.append(Messages.get("dialog.show_created",
+                t.createdAt().toLocalDate()));
 
         if (t.hasSubtasks()) {
             sb.append(Messages.get("dialog.show_subtasks"));
@@ -285,7 +306,6 @@ public class DialogManager {
         }
         Long parentId = Long.parseLong(parts[1]);
         Long childId = Long.parseLong(parts[2]);
-
         taskService.addSubtask(parentId, childId, userId);
         return Messages.get("dialog.subtask_success", childId, parentId);
     }
@@ -296,7 +316,6 @@ public class DialogManager {
         }
         Long taskId = Long.parseLong(parts[1]);
         Long dependsOnId = Long.parseLong(parts[2]);
-
         taskService.addDependency(taskId, dependsOnId, userId);
         return Messages.get("dialog.depend_success", taskId, dependsOnId);
     }

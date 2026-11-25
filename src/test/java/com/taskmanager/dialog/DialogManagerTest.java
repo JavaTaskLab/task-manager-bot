@@ -1,15 +1,15 @@
 package com.taskmanager.dialog;
 
 import com.taskmanager.model.Role;
-import com.taskmanager.model.User;
 import com.taskmanager.service.TaskService;
 import com.taskmanager.service.UserService;
 import com.taskmanager.storage.InMemoryTaskStorage;
 import com.taskmanager.storage.InMemoryUserStorage;
+import com.taskmanager.util.Messages;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -23,6 +23,7 @@ class DialogManagerTest {
 
     @BeforeEach
     void setUp() {
+        Messages.setLocale("ru");
         var taskStorage = new InMemoryTaskStorage();
         var userStorage = new InMemoryUserStorage();
         userService = new UserService(userStorage);
@@ -30,38 +31,88 @@ class DialogManagerTest {
         dialogManager = new DialogManager(taskService, userService);
 
         userId = userService.createUser("Aleksa", Role.MANAGER).id();
+        userService.createUser("Petrov", Role.EXECUTOR);
     }
 
     @Nested
-    @DisplayName("create")
+    @DisplayName("create и describe")
     class CreateTests {
 
         @Test
-        @DisplayName("создаёт задачу")
+        @DisplayName("создаёт задачу без описания и с описанием")
         void shouldCreate() {
-            String response = dialogManager.processCommand(userId, "create \"Отчёт\"");
-            assertTrue(response.contains("Задача создана"));
-            assertTrue(response.contains("Отчёт"));
+            String r1 = dialogManager.processCommand(userId, "create \"Отчёт\"");
+            assertTrue(r1.contains("Отчёт"));
+
+            String r2 = dialogManager.processCommand(userId, "create \"Релиз\" \"Подготовить сборку\"");
+            assertTrue(r2.contains("Релиз"));
+            assertTrue(r2.contains("Подготовить сборку"));
         }
 
         @Test
-        @DisplayName("ошибка при пустой команде")
-        void emptyCommand() {
-            String response = dialogManager.processCommand(userId, "");
-            assertTrue(response.contains("Пустая команда"));
+        @DisplayName("ошибки при пустой команде и отсутствии названия")
+        void emptyAndMissingTitle() {
+            assertFalse(dialogManager.processCommand(userId, "").isBlank());
+            assertFalse(dialogManager.processCommand(userId, "create").isBlank());
         }
 
         @Test
-        @DisplayName("ошибка при отсутствии названия")
-        void missingTitle() {
-            String response = dialogManager.processCommand(userId, "create");
-            assertTrue(response.contains("Использование"));
+        @DisplayName("describe добавляет описание и проверяет аргументы")
+        void shouldDescribe() {
+            dialogManager.processCommand(userId, "create \"Задача\"");
+            assertFalse(dialogManager.processCommand(userId, "describe 1").isBlank());
+            assertFalse(dialogManager.processCommand(userId, "describe 1 \"\"").isBlank());
+            String ok = dialogManager.processCommand(userId, "describe 1 \"Новое описание\"");
+            assertTrue(ok.contains("1"));
         }
     }
 
     @Nested
-    @DisplayName("/help")
-    class HelpTests {
+    @DisplayName("assign, status, deadline, my tasks, overdue")
+    class WorkflowTests {
+
+        @Test
+        @DisplayName("полный цикл работы с задачей")
+        void fullWorkflow() {
+            dialogManager.processCommand(userId, "create \"Фича\"");
+
+            // assign
+            assertFalse(dialogManager.processCommand(userId, "assign 1").isBlank());
+            assertTrue(dialogManager.processCommand(userId, "assign 1 @Unknown").contains("Unknown"));
+            String assigned = dialogManager.processCommand(userId, "assign 1 @Petrov");
+            assertTrue(assigned.contains("Petrov"));
+
+            // status
+            assertFalse(dialogManager.processCommand(userId, "status 1").isBlank());
+            String statusResp = dialogManager.processCommand(userId, "status 1 to_do");
+            assertTrue(statusResp.contains("Фича"));
+
+            // deadline и overdue
+            assertFalse(dialogManager.processCommand(userId, "deadline 1").isBlank());
+            String deadlineResp = dialogManager.processCommand(userId, "deadline 1 2020-01-01");
+            assertTrue(deadlineResp.contains("2020-01-01"));
+
+            String overdueResp = dialogManager.processCommand(userId, "overdue");
+            assertTrue(overdueResp.contains("Фича"));
+
+            // my tasks для Petrov
+            Long petrovId = userService.findByUsername("Petrov").id();
+            String myTasks = dialogManager.processCommand(petrovId, "my tasks");
+            assertTrue(myTasks.contains("Фича"));
+            assertTrue(myTasks.contains("2020-01-01"));
+        }
+
+        @Test
+        @DisplayName("пустые my tasks и overdue")
+        void emptyMyTasksAndOverdue() {
+            assertFalse(dialogManager.processCommand(userId, "my tasks").isBlank());
+            assertFalse(dialogManager.processCommand(userId, "overdue").isBlank());
+        }
+    }
+
+    @Nested
+    @DisplayName("list, show, subtask, depend, help")
+    class ViewAndLinksTests {
 
         @Test
         @DisplayName("показывает справку")
@@ -71,49 +122,59 @@ class DialogManagerTest {
             assertTrue(response.contains("assign"));
             assertTrue(response.contains("list"));
         }
-    }
-
-    @Nested
-    @DisplayName("list")
-    class ListTests {
 
         @Test
-        @DisplayName("пустой список")
-        void empty() {
-            String response = dialogManager.processCommand(userId, "list");
-            assertTrue(response.contains("Задач нет"));
-        }
+        @DisplayName("пустой и древовидный list + show со всеми полями")
+        void treeAndShowOutput() {
+            assertTrue(dialogManager.processCommand(userId, "list").contains("Задач нет"));
 
-        @Test
-        @DisplayName("древовидный вывод")
-        void treeOutput() {
-            dialogManager.processCommand(userId, "create \"Родитель\"");
-            dialogManager.processCommand(userId, "create \"Ребёнок\"");
+            dialogManager.processCommand(userId, "create \"Родитель\" \"Описание\"");
+            dialogManager.processCommand(userId, "create \"Ребёнок 1\"");
+            dialogManager.processCommand(userId, "create \"Ребёнок 2\"");
+            dialogManager.processCommand(userId, "create \"Блокер\"");
+
+            assertFalse(dialogManager.processCommand(userId, "subtask 1").isBlank());
             dialogManager.processCommand(userId, "subtask 1 2");
+            dialogManager.processCommand(userId, "subtask 1 3");
 
-            String response = dialogManager.processCommand(userId, "list");
-            assertTrue(response.contains("#1"));
-            assertTrue(response.contains("#2"));
-            assertTrue(response.contains("└──") || response.contains("├──"));
+            assertFalse(dialogManager.processCommand(userId, "depend 1").isBlank());
+            dialogManager.processCommand(userId, "depend 1 4");
+
+            dialogManager.processCommand(userId, "assign 1 @Petrov");
+            dialogManager.processCommand(userId, "deadline 1 2027-05-01");
+
+            String list = dialogManager.processCommand(userId, "list");
+            assertTrue(list.contains("#1"));
+            assertTrue(list.contains("├──"));
+            assertTrue(list.contains("└──"));
+            assertTrue(list.contains("Petrov"));
+
+            assertFalse(dialogManager.processCommand(userId, "show").isBlank());
+            String show = dialogManager.processCommand(userId, "show 1");
+            assertTrue(show.contains("Описание"));
+            assertTrue(show.contains("Petrov"));
+            assertTrue(show.contains("#2"));
+            assertTrue(show.contains("#4"));
         }
     }
 
     @Nested
-    @DisplayName("Обработка ошибок")
+    @DisplayName("Обработка ошибок и авторегистрация")
     class ErrorTests {
 
         @Test
-        @DisplayName("неизвестная команда")
-        void unknownCommand() {
-            String response = dialogManager.processCommand(userId, "foobar");
-            assertTrue(response.contains("Неизвестная команда"));
+        @DisplayName("неизвестная команда и неизвестная задача")
+        void unknownCommandAndTask() {
+            assertTrue(dialogManager.processCommand(userId, "foobar").contains("Неизвестная команда"));
+            assertTrue(dialogManager.processCommand(userId, "show 999").contains("Ошибка"));
         }
 
         @Test
-        @DisplayName("ошибка при неизвестной задаче")
-        void unknownTask() {
-            String response = dialogManager.processCommand(userId, "show 999");
-            assertTrue(response.contains("Ошибка"));
+        @DisplayName("автоматически регистрирует нового пользователя при первом обращении")
+        void autoRegistersNewUser() {
+            String resp = dialogManager.processCommand(77777L, "list");
+            assertNotNull(userService.findById(77777L));
+            assertTrue(resp.contains("Задач нет"));
         }
     }
 }

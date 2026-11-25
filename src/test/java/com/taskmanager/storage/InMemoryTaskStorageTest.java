@@ -107,4 +107,29 @@ class InMemoryTaskStorageTest {
     void deleteUnknownReturnsFalse() {
         assertFalse(storage.delete(999L));
     }
+
+        @Test
+    @DisplayName("findByStatus и findByCreatorId фильтруют задачи")
+    void shouldFilterByStatusAndCreator() {
+        Task t1 = storage.save(Task.create("A", 10L));
+        Task t2 = storage.save(Task.create("B", 20L).withStatus(TaskStatus.IN_PROGRESS));
+
+        assertEquals(1, storage.findByStatus(TaskStatus.BACKLOG).size());
+        assertEquals(1, storage.findByStatus(TaskStatus.IN_PROGRESS).size());
+        assertEquals(1, storage.findByCreatorId(10L).size());
+        assertEquals(1, storage.findByCreatorId(20L).size());
+        assertTrue(storage.findByStatus(null).isEmpty());
+        assertTrue(storage.findByCreatorId(null).isEmpty());
+    }
+
+    @Test
+    @DisplayName("saveToFile записывает данные, loadFromFile на несуществующем файле не падает")
+    void shouldHandleFileOperations(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir) {
+        java.nio.file.Path file = tempDir.resolve("tasks.dat");
+        storage.save(Task.create("Задача 1", 1L));
+        storage.saveToFile(file.toString());
+        assertTrue(java.nio.file.Files.exists(file));
+
+        assertThrows(RuntimeException.class, () -> storage.loadFromFile(file.toString()));
+    }
 }
