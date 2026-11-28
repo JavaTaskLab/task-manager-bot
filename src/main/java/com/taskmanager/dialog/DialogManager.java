@@ -55,6 +55,7 @@ public class DialogManager {
                 case SHOW        -> handleShow(parts);
                 case SUBTASK     -> handleSubtask(parts, userId);
                 case DEPEND      -> handleDepend(parts, userId);
+                case WHOAMI      -> handleWhoami(userId);
                 case UNKNOWN     -> Messages.get("dialog.unknown_command",
                         parts.length > 0 ? parts[0] : "");
             };
@@ -134,15 +135,19 @@ public class DialogManager {
             return Messages.get("dialog.assign_usage");
         }
         Long taskId = Long.parseLong(parts[1]);
-        String username = parts[2].startsWith("@") ? parts[2].substring(1) : parts[2];
+        String assigneeRef = parts[2].startsWith("@") ? parts[2].substring(1) : parts[2];
 
-        User assignee = userService.findByUsername(username);
+        // Исполнителя можно указать по @имени или по числовому VK ID
+        User assignee = assigneeRef.matches("\\d+")
+                ? userService.findById(Long.parseLong(assigneeRef))
+                : userService.findByUsername(assigneeRef);
+
         if (assignee == null) {
-            return Messages.get("dialog.assign_user_not_found", username);
+            return Messages.get("dialog.assign_user_not_found", assigneeRef);
         }
 
         Task task = taskService.assignTask(taskId, assignee.id(), userId);
-        return Messages.get("dialog.assign_success", task.title(), username);
+        return Messages.get("dialog.assign_success", task.title(), assignee.username());
     }
 
     private String handleStatus(String[] parts, Long userId) {
@@ -318,6 +323,18 @@ public class DialogManager {
         Long dependsOnId = Long.parseLong(parts[2]);
         taskService.addDependency(taskId, dependsOnId, userId);
         return Messages.get("dialog.depend_success", taskId, dependsOnId);
+    }
+
+    private String handleWhoami(Long userId) {
+        User user = userService.findById(userId);
+        if (user == null) {
+            return Messages.get("dialog.whoami_unknown");
+        }
+        return Messages.get("dialog.whoami", user.id(), user.username(), roleName(user.role()));
+    }
+
+    private String roleName(Role role) {
+        return Messages.get("role." + role.name().toLowerCase());
     }
 
     private String usernameOf(Long userId) {

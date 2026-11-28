@@ -34,6 +34,13 @@
         <logback.version>1.5.6</logback.version>
         <junit.version>5.10.2</junit.version>
         <jacoco.version>0.8.12</jacoco.version>
+        <hibernate.version>6.6.13.Final</hibernate.version>
+        <hikaricp.version>5.1.0</hikaricp.version>
+        <postgresql.version>42.7.4</postgresql.version>
+        <h2.version>2.2.224</h2.version>
+        <mockito.version>5.11.0</mockito.version>
+        <!-- Mockito inline-mock-maker использует self-attach (Java 21+) -->
+        <argLine>-XX:+EnableDynamicAgentLoading</argLine>
     </properties>
 
     <!-- ============================================================ -->
@@ -85,7 +92,52 @@
             <version>${logback.version}</version>
         </dependency>
 
-        <!-- JUnit 5 для тестов -->
+        <!-- ======================================================== -->
+        <!-- ORM: Hibernate (JPA). Вся работа с БД — в пакете          -->
+        <!-- com.taskmanager.persistence, SQL — в resources/db/*.sql   -->
+        <!-- ======================================================== -->
+        <dependency>
+            <groupId>org.hibernate.orm</groupId>
+            <artifactId>hibernate-core</artifactId>
+            <version>${hibernate.version}</version>
+        </dependency>
+
+        <!-- Интеграция Hibernate с пулом соединений HikariCP -->
+        <dependency>
+            <groupId>org.hibernate.orm</groupId>
+            <artifactId>hibernate-hikaricp</artifactId>
+            <version>${hibernate.version}</version>
+        </dependency>
+
+        <!-- Пул соединений -->
+        <dependency>
+            <groupId>com.zaxxer</groupId>
+            <artifactId>HikariCP</artifactId>
+            <version>${hikaricp.version}</version>
+        </dependency>
+
+        <!-- Драйвер PostgreSQL -->
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <version>${postgresql.version}</version>
+        </dependency>
+
+        <!--
+            JAXB API: на Java 11+ пакет javax.xml.bind удалён из JDK.
+            Hibernate при старте сканирует Jackson-модули (findAndRegisterModules)
+            и находит jackson-module-jaxb-annotations (транзитивно из VK SDK),
+            которому нужен javax.xml.bind.annotation.XmlElement.
+        -->
+        <dependency>
+            <groupId>javax.xml.bind</groupId>
+            <artifactId>jaxb-api</artifactId>
+            <version>2.3.1</version>
+        </dependency>
+
+        <!-- ======================================================== -->
+        <!-- Тесты                                                     -->
+        <!-- ======================================================== -->
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
@@ -93,18 +145,27 @@
             <scope>test</scope>
         </dependency>
 
-        <!-- Драйвер PostgreSQL -->
+        <!-- Mockito: мокирование слоя хранения в unit-тестах -->
         <dependency>
-            <groupId>org.postgresql</groupId>
-            <artifactId>postgresql</artifactId>
-            <version>42.7.4</version>
+            <groupId>org.mockito</groupId>
+            <artifactId>mockito-core</artifactId>
+            <version>${mockito.version}</version>
+            <scope>test</scope>
         </dependency>
 
-        <!-- Пул соединений -->
         <dependency>
-            <groupId>com.zaxxer</groupId>
-            <artifactId>HikariCP</artifactId>
-            <version>5.1.0</version>
+            <groupId>org.mockito</groupId>
+            <artifactId>mockito-junit-jupiter</artifactId>
+            <version>${mockito.version}</version>
+            <scope>test</scope>
+        </dependency>
+
+        <!-- H2: in-memory БД для интеграционных тестов JPA-слоя -->
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <version>${h2.version}</version>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 

@@ -14,6 +14,7 @@ public enum CommandType {
     SHOW(11),
     SUBTASK(12),
     DEPEND(13),
+    WHOAMI(14),
     UNKNOWN(0);
 
     private final int id;

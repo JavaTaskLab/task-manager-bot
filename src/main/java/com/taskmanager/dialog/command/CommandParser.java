@@ -60,6 +60,7 @@ public class CommandParser {
             case "show"            -> CommandType.SHOW;
             case "subtask"         -> CommandType.SUBTASK;
             case "depend"          -> CommandType.DEPEND;
+            case "whoami", "/whoami", "profile", "/profile", "who" -> CommandType.WHOAMI;
             default                -> CommandType.UNKNOWN;
         };
     }

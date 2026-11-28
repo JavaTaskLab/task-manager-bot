@@ -12,9 +12,17 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
+/**
+ * Long Poll цикл сообщества.
+ *
+ * <p>Устойчив к сетевым сбоям и неверному токену: при ошибке инициализации
+ * процесс не завершается, а повторяет попытку — это важно при работе в Docker.
+ */
 public class GroupLongPollHandler {
 
     private static final Logger logger = LoggerFactory.getLogger(GroupLongPollHandler.class);
+
+    private static final int RETRY_DELAY_MS = 15_000;
 
     private final TaskManagerBot bot;
     private final Gson gson = new Gson();
@@ -22,14 +30,15 @@ public class GroupLongPollHandler {
     private String server;
     private String key;
     private int ts;
+    private boolean initialized;
 
     public GroupLongPollHandler(TaskManagerBot bot) {
         this.bot = bot;
     }
 
-
-    //Получает адрес Long Poll сервера и ключ через groups.getLongPollServer.
-
+    /**
+     * Получает адрес Long Poll сервера и ключ через groups.getLongPollServer.
+     */
     public void init() throws Exception {
         String url = "https://api.vk.com/method/groups.getLongPollServer"
                 + "?group_id=" + bot.getGroupId()
@@ -43,31 +52,34 @@ public class GroupLongPollHandler {
             throw new RuntimeException("VK API error: " + root.getAsJsonObject("error"));
         }
 
-        // Используем DTO для автоматического парсинга
         LongPollResponse resp = gson.fromJson(root.get("response"), LongPollResponse.class);
-        
+
         this.server = resp.server;
         this.key = resp.key;
         this.ts = resp.ts;
+        this.initialized = true;
 
         logger.info("Long Poll инициализирован: server={}, ts={}", server, ts);
     }
 
-
-    // Бесконечный цикл опроса Long Poll.
-
+    /**
+     * Бесконечный цикл опроса Long Poll с автоматическим переподключением.
+     */
     public void run() {
         while (true) {
             try {
+                if (!initialized) {
+                    init();
+                }
+
                 String url = server + "?act=a_check&key=" + key + "&ts=" + ts + "&wait=25";
                 String jsonResponse = loadJson(url);
-                
-                // Автоматический парсинг ответа
+
                 LongPollResponse response = gson.fromJson(jsonResponse, LongPollResponse.class);
 
                 if (response.failed > 0) {
                     logger.warn("Long Poll вернул ошибку {}, переинициализация...", response.failed);
-                    init();
+                    initialized = false;
                     continue;
                 }
 
@@ -81,20 +93,23 @@ public class GroupLongPollHandler {
                 }
 
             } catch (Exception e) {
-                logger.error("Ошибка в Long Poll цикле", e);
-                try {
-                    Thread.sleep(3000);
-                    init();
-                } catch (Exception ex) {
-                    logger.error("Не удалось переинициализировать Long Poll", ex);
-                }
+                logger.error("Ошибка в Long Poll цикле: {}", e.getMessage());
+                initialized = false;
+                sleep(RETRY_DELAY_MS);
             }
         }
     }
 
+    private void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     /**
-     * Загружает содержимое URL как строку.
-     * ИСПРАВЛЕНИЕ КОДИРОВКИ: явно указываем UTF-8 при чтении.
+     * Загружает содержимое URL как строку в UTF-8.
      */
     private String loadJson(String urlString) throws Exception {
         URL url = new URL(urlString);
@@ -103,7 +118,6 @@ public class GroupLongPollHandler {
         connection.setConnectTimeout(30_000);
         connection.setReadTimeout(30_000);
 
-        // Указываем UTF-8, чтобы эмодзи не превращались в кракозябры
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
             StringBuilder sb = new StringBuilder();
