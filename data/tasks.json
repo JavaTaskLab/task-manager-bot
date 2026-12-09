@@ -1,0 +1,19 @@
+[ {
+  "id" : 1,
+  "workspaceId" : 1,
+  "title" : "proba",
+  "description" : null,
+  "status" : "BACKLOG",
+  "creatorId" : 292228547,
+  "assigneeId" : null,
+  "deadline" : null,
+  "createdAt" : [ 2026, 12, 3, 20, 18, 55, 743624400 ],
+  "updatedAt" : [ 2026, 12, 3, 20, 18, 55, 744619200 ],
+  "subtaskIds" : [ ],
+  "blockedByIds" : [ ],
+  "blocksIds" : [ ],
+  "archived" : false,
+  "archivedAt" : null,
+  "done" : false,
+  "blocked" : false
+} ]

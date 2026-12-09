@@ -1,0 +1,16 @@
+{
+  "workspaces" : [ {
+    "id" : 1,
+    "name" : "Личное пространство",
+    "vkPeerId" : 292228547,
+    "type" : "PERSONAL",
+    "ownerId" : 292228547
+  } ],
+  "members" : [ {
+    "workspaceId" : 1,
+    "userId" : 292228547,
+    "role" : "MANAGER",
+    "displayName" : null
+  } ],
+  "inactiveMembers" : [ ]
+}

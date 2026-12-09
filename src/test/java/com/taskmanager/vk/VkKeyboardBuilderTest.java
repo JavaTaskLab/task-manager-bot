@@ -27,4 +27,22 @@ class VkKeyboardBuilderTest {
         assertEquals(2, json.getAsJsonArray("buttons").size());
         assertEquals(2, json.getAsJsonArray("buttons").get(0).getAsJsonArray().size());
     }
+    @Test
+    @DisplayName("добавляет JSON-string payload к кнопке подтверждения")
+    void buildsButtonWithCommandPayload() {
+        String jsonStr = VkKeyboardBuilder.create()
+                .oneTime(true)
+                .addRow()
+                .addTextButton("Удалить навсегда", "negative", "/purge 15 confirm")
+                .build();
+
+        JsonObject json = JsonParser.parseString(jsonStr).getAsJsonObject();
+        JsonObject action = json.getAsJsonArray("buttons").get(0)
+                .getAsJsonArray().get(0).getAsJsonObject().getAsJsonObject("action");
+        assertEquals("Удалить навсегда", action.get("label").getAsString());
+        assertTrue(action.get("payload").isJsonPrimitive());
+        JsonObject payload = JsonParser.parseString(action.get("payload").getAsString()).getAsJsonObject();
+        assertEquals("/purge 15 confirm", payload.get("command").getAsString());
+    }
+
 }

@@ -2,12 +2,17 @@ package com.taskmanager;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
 import com.taskmanager.dialog.DialogManager;
 import com.taskmanager.dialog.command.CommandParser;
 import com.taskmanager.dialog.command.CommandType;
 import com.taskmanager.model.Role;
+import com.taskmanager.model.Task;
 import com.taskmanager.model.User;
+import com.taskmanager.model.Workspace;
+import com.taskmanager.model.WorkspaceMember;
+import com.taskmanager.workspace.WorkspaceService;
 import com.taskmanager.service.TaskService;
 import com.taskmanager.service.UserService;
 import com.taskmanager.util.Messages;
@@ -24,6 +29,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
@@ -31,11 +37,10 @@ import java.util.concurrent.ThreadLocalRandom;
  *
  * <p>Поддерживает несколько аккаунтов одновременно:
  * <ul>
- *   <li>автор сообщения определяется по {@code from_id}, а не по {@code peer_id} —
- *       поэтому в беседе у каждого участника свой профиль и свои задачи;</li>
- *   <li>ответ отправляется в {@code peer_id}: в личку автору или в беседу;</li>
- *   <li>каждый VK-аккаунт регистрируется в БД один раз (id = VK ID);</li>
- *   <li>роли выдаются по списку администраторов из настроек.</li>
+ *   <li>автор сообщения определяется по {@code from_id}, ответ отправляется в {@code peer_id};</li>
+ *   <li>личные диалоги и общие беседы получают разные {@code Workspace};</li>
+ *   <li>роль берётся из членства в текущем пространстве, а не из глобального профиля;</li>
+ *   <li>системные администраторы из настроек получают роль менеджера в текущем пространстве.</li>
  * </ul>
  */
 public class TaskManagerBot {
@@ -45,25 +50,33 @@ public class TaskManagerBot {
     private final Long groupId;
     private final String accessToken;
     private final HttpClient httpClient;
-    private final DialogManager dialogManager;
     private final UserService userService;
+    private final TaskService taskService;
+    private final WorkspaceService workspaceService;
     private final Set<Long> adminIds;
     private final Gson gson = new Gson();
     private final String mainKeyboardJson;
 
     public TaskManagerBot(Long groupId, String accessToken,
                           TaskService taskService, UserService userService) {
-        this(groupId, accessToken, taskService, userService, Set.of());
+        this(groupId, accessToken, taskService, userService, new WorkspaceService(), Set.of());
     }
 
     public TaskManagerBot(Long groupId, String accessToken,
                           TaskService taskService, UserService userService,
                           Set<Long> adminIds) {
+        this(groupId, accessToken, taskService, userService, new WorkspaceService(), adminIds);
+    }
+
+    public TaskManagerBot(Long groupId, String accessToken, TaskService taskService,
+                          UserService userService, WorkspaceService workspaceService,
+                          Set<Long> adminIds) {
         this.groupId = groupId;
         this.accessToken = accessToken.trim();
         this.httpClient = HttpClient.newHttpClient();
         this.userService = userService;
-        this.dialogManager = new DialogManager(taskService, userService);
+        this.taskService = taskService;
+        this.workspaceService = workspaceService;
         this.adminIds = adminIds == null ? Set.of() : Set.copyOf(adminIds);
         this.mainKeyboardJson = buildMainKeyboard();
         logger.info("Бот создан. groupId={}, администраторов: {}", groupId, this.adminIds.size());
@@ -88,7 +101,9 @@ public class TaskManagerBot {
         if (!update.isMessageNew()) return;
 
         VkMessage message = update.getMessage();
-        if (message == null || message.text == null || message.text.isBlank()) return;
+        if (message == null) return;
+        String incomingText = resolveIncomingText(message);
+        if (incomingText == null || incomingText.isBlank()) return;
 
         // Сообщения от сообществ и ботов имеют отрицательный from_id — игнорируем
         if (message.from_id <= 0) return;
@@ -96,19 +111,89 @@ public class TaskManagerBot {
         long actorId = message.from_id;
         long peerId = message.peer_id;
 
-        logger.info("Сообщение от {} (peerId={}): {}", actorId, peerId, message.text);
+        logger.info("Сообщение от {} (peerId={}): {}", actorId, peerId, incomingText);
 
         User user = ensureUserRegistered(actorId);
-        String text = message.text.trim();
-        CommandType commandType = resolveCommand(text);
+        boolean groupConversation = isGroupPeerId(peerId);
 
+        // В личке peer_id — VK ID пользователя: создаётся отдельное личное пространство.
+        // В беседе peer_id общий для чата: все участники работают в одном пространстве.
+        Workspace workspace = workspaceService.getOrCreate(peerId, actorId, groupConversation);
+        WorkspaceMember member = adminIds.contains(actorId)
+                ? workspaceService.ensureManager(workspace, actorId)
+                : workspaceService.ensureMember(workspace, actorId);
+
+        if (member == null) {
+            sendMessage((int) peerId, Messages.get("dialog.workspace_not_member"), mainKeyboardJson);
+            return;
+        }
+
+        Set<Long> memberIds = workspaceService.members(workspace.id()).stream()
+                .map(WorkspaceMember::userId).collect(Collectors.toSet());
+        TaskService scopedTaskService = taskService.inWorkspace(workspace.id(), member.role(), memberIds);
+        DialogManager scopedDialogManager = new DialogManager(scopedTaskService, userService,
+                workspaceService, workspace, member.role());
+
+        String text = incomingText.trim();
+        CommandType commandType = resolveCommand(text);
         if (commandType == CommandType.START) {
             sendMainMenu(peerId);
             return;
         }
 
-        String response = dialogManager.processCommand(user.id(), commandType, text);
-        sendMessage((int) peerId, response, mainKeyboardJson);
+        String response = scopedDialogManager.processCommand(user.id(), commandType, text);
+        String responseKeyboard = mainKeyboardJson;
+        Long purgePreviewId = purgePreviewId(text, commandType);
+        if (purgePreviewId != null) {
+            try {
+                Task archivedTask = scopedTaskService.getArchivedTaskForPurge(purgePreviewId, actorId);
+                responseKeyboard = buildPurgeConfirmationKeyboard(archivedTask.id());
+            } catch (RuntimeException ignored) {
+                // The normal DialogManager response already contains the authorization/validation error.
+            }
+        }
+        sendMessage((int) peerId, response, responseKeyboard);
+    }
+
+    private String resolveIncomingText(VkMessage message) {
+        if (message.payload != null && !message.payload.isBlank()) {
+            try {
+                JsonElement payload = JsonParser.parseString(message.payload);
+                if (payload.isJsonObject()) {
+                    JsonElement command = payload.getAsJsonObject().get("command");
+                    if (command != null && command.isJsonPrimitive()) {
+                        String value = command.getAsString();
+                        if (value != null && !value.isBlank()) return value;
+                    }
+                }
+            } catch (RuntimeException e) {
+                logger.debug("Не удалось разобрать payload кнопки VK: {}", e.getMessage());
+            }
+        }
+        return message.text;
+    }
+
+    private Long purgePreviewId(String text, CommandType type) {
+        if (type != CommandType.PURGE) return null;
+        String[] parts = text.strip().split("\\s+");
+        if (parts.length != 2 || !parts[1].matches("\\d+")) return null;
+        try { return Long.parseLong(parts[1]); }
+        catch (NumberFormatException ignored) { return null; }
+    }
+
+    private String buildPurgeConfirmationKeyboard(Long taskId) {
+        return VkKeyboardBuilder.create()
+                .oneTime(true)
+                .addRow()
+                .addTextButton(Messages.get("vk.btn_purge_confirm"), "negative", "/purge " + taskId + " confirm")
+                .addRow()
+                .addTextButton(Messages.get("vk.btn_purge_cancel"), "secondary", "/purge " + taskId + " cancel")
+                .build();
+    }
+
+    /** По контракту VK peer_id беседы начинается с 2_000_000_000. */
+    private boolean isGroupPeerId(long peerId) {
+        return peerId >= 2_000_000_000L;
     }
 
     private CommandType resolveCommand(String text) {

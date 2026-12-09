@@ -5,8 +5,12 @@ import com.taskmanager.model.User;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 /**
@@ -14,21 +18,33 @@ import java.util.stream.Collectors;
  */
 public class InMemoryUserStorage implements UserStorage {
 
-    private final Map<Long, User> usersById = new HashMap<>();
-    private final Map<String, Long> usernameIndex = new HashMap<>();   // username → id
+    private final Map<Long, User> usersById = new ConcurrentHashMap<>();
+    private final Map<String, Long> usernameIndex = new ConcurrentHashMap<>();   // username → id
     private final AtomicLong idGenerator = new AtomicLong(1);
     private final ObjectMapper objectMapper;
+    private final Path persistenceFile;
 
-    public InMemoryUserStorage() {
+    public InMemoryUserStorage() { this(null); }
+
+    /** При заданном пути сохраняет каждое изменение атомарно в JSON. */
+    public InMemoryUserStorage(Path persistenceFile) {
+        this.persistenceFile = persistenceFile;
         this.objectMapper = new ObjectMapper();
     }
 
     @Override
-    public User save(User user) {
+    public synchronized User save(User user) {
         User toSave = user;
 
         if (toSave.id() == null) {
             toSave = toSave.withId(idGenerator.getAndIncrement());
+        } else if (toSave.id() >= idGenerator.get()) {
+            idGenerator.set(toSave.id() + 1);
+        }
+
+        User previous = usersById.get(toSave.id());
+        if (previous != null && !previous.username().equalsIgnoreCase(toSave.username())) {
+            usernameIndex.remove(previous.username().toLowerCase(), toSave.id());
         }
 
         Long existingId = usernameIndex.get(toSave.username().toLowerCase());
@@ -39,7 +55,7 @@ public class InMemoryUserStorage implements UserStorage {
 
         usersById.put(toSave.id(), toSave);
         usernameIndex.put(toSave.username().toLowerCase(), toSave.id());
-
+        persistIfConfigured();
         return toSave;
     }
 
@@ -63,28 +79,44 @@ public class InMemoryUserStorage implements UserStorage {
     }
 
     @Override
-    public boolean delete(Long id) {
+    public synchronized boolean delete(Long id) {
         if (id == null) return false;
         User removed = usersById.remove(id);
         if (removed != null) {
             usernameIndex.remove(removed.username().toLowerCase());
+            persistIfConfigured();
             return true;
         }
         return false;
     }
 
     @Override
-    public void saveToFile(String filename) {
+    public synchronized void saveToFile(String filename) {
+        writeSnapshot(Path.of(filename));
+    }
+
+    private synchronized void persistIfConfigured() {
+        if (persistenceFile != null) writeSnapshot(persistenceFile);
+    }
+
+    private void writeSnapshot(Path target) {
         try {
-            objectMapper.writerWithDefaultPrettyPrinter()
-                    .writeValue(new File(filename), usersById.values());
+            Path parent = target.toAbsolutePath().getParent();
+            if (parent != null) Files.createDirectories(parent);
+            Path temp = target.resolveSibling(target.getFileName() + ".tmp");
+            objectMapper.writerWithDefaultPrettyPrinter().writeValue(temp.toFile(), usersById.values());
+            try {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException ignored) {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
         } catch (IOException e) {
-            throw new RuntimeException("Не удалось сохранить пользователей: " + filename, e);
+            throw new RuntimeException("Не удалось сохранить пользователей: " + target, e);
         }
     }
 
     @Override
-    public void loadFromFile(String filename) {
+    public synchronized void loadFromFile(String filename) {
         File file = new File(filename);
         if (!file.exists()) {
             return;
@@ -103,10 +135,11 @@ public class InMemoryUserStorage implements UserStorage {
         }
     }
 
-    public void clear() {
+    public synchronized void clear() {
         usersById.clear();
         usernameIndex.clear();
         idGenerator.set(1);
+        persistIfConfigured();
     }
 
     public int size() {

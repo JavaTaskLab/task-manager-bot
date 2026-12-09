@@ -3,6 +3,8 @@ package com.taskmanager;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.taskmanager.model.Role;
+import com.taskmanager.model.Workspace;
+import com.taskmanager.workspace.WorkspaceService;
 import com.taskmanager.model.Task;
 import com.taskmanager.service.TaskService;
 import com.taskmanager.service.UserService;
@@ -37,6 +39,11 @@ class TaskManagerBotTest {
 
         TestableBot(TaskService ts, UserService us, List<String> outbox, Set<Long> admins) {
             super(12345L, "dummy_token", ts, us, admins);
+            this.outbox = outbox;
+        }
+
+        TestableBot(TaskService ts, UserService us, WorkspaceService workspaceService, List<String> outbox) {
+            super(12345L, "dummy_token", ts, us, workspaceService, Set.of());
             this.outbox = outbox;
         }
 
@@ -139,6 +146,41 @@ class TaskManagerBotTest {
     }
 
     @Test
+    @DisplayName("в общей беседе первый участник становится менеджером, следующие — исполнителями")
+    void createsGroupWorkspaceAndRegistersParticipants() {
+        long chatPeerId = 2_000_000_123L;
+        WorkspaceService spaces = new WorkspaceService();
+        TestableBot groupBot = new TestableBot(taskService, userService, spaces, sentMessages);
+
+        groupBot.handleRawUpdate(buildMessageEvent(chatPeerId, 501L, "/workspace"));
+        Workspace workspace = spaces.findByPeerId(chatPeerId);
+
+        assertNotNull(workspace);
+        assertEquals(Workspace.Type.GROUP, workspace.type());
+        assertEquals(501L, workspace.ownerId());
+        assertEquals(Role.MANAGER, spaces.member(workspace.id(), 501L).role());
+        assertTrue(sentMessages.get(0).contains("Рабочее пространство"));
+
+        groupBot.handleRawUpdate(buildMessageEvent(chatPeerId, 502L, "/myrole"));
+
+        assertEquals(Role.EXECUTOR, spaces.member(workspace.id(), 502L).role());
+        assertEquals(2, spaces.members(workspace.id()).size());
+        assertTrue(sentMessages.get(1).contains("Исполнитель"));
+
+        // A manager can register a VK participant even before that person writes to the bot.
+        groupBot.handleRawUpdate(buildMessageEvent(chatPeerId, 501L, "/invite 503"));
+        assertNotNull(userService.findById(503L));
+        assertEquals(Role.EXECUTOR, spaces.member(workspace.id(), 503L).role());
+
+        groupBot.handleRawUpdate(buildMessageEvent(chatPeerId, 501L, "/role 503 observer"));
+        assertEquals(Role.OBSERVER, spaces.member(workspace.id(), 503L).role());
+
+        groupBot.handleRawUpdate(buildMessageEvent(chatPeerId, 503L, "/myrole"));
+        assertTrue(sentMessages.get(sentMessages.size() - 1).contains("Наблюдатель"));
+        assertEquals(3, spaces.members(workspace.id()).size());
+    }
+
+    @Test
     @DisplayName("игнорирует сообщения от сообществ и ботов (from_id < 0)")
     void ignoresCommunityMessages() {
         bot.handleRawUpdate(buildMessageEvent(2_000_000_001L, -100_500L, "create \"Спам\""));
@@ -159,7 +201,7 @@ class TaskManagerBotTest {
         assertEquals(Role.EXECUTOR, userService.findById(901L).role());
 
         assertTrue(sentMessages.get(0).contains("900"));
-        assertTrue(sentMessages.get(1).contains("Исполнитель"));
+        assertTrue(sentMessages.get(1).contains("Менеджер"), "в личном пространстве владелец является менеджером");
     }
 
     @Test

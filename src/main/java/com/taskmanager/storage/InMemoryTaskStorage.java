@@ -7,28 +7,39 @@ import com.taskmanager.model.TaskStatus;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 public class InMemoryTaskStorage implements TaskStorage {
 
-    private final Map<Long, Task> tasks = new HashMap<>();
+    private final Map<Long, Task> tasks = new ConcurrentHashMap<>();
     private final AtomicLong idGenerator = new AtomicLong(1);
     private final ObjectMapper objectMapper;
+    private final Path persistenceFile;
 
-    public InMemoryTaskStorage() {
+    public InMemoryTaskStorage() { this(null); }
+
+    /** При заданном пути сохраняет каждое изменение атомарно в JSON. */
+    public InMemoryTaskStorage(Path persistenceFile) {
+        this.persistenceFile = persistenceFile;
         this.objectMapper = new ObjectMapper();
         this.objectMapper.registerModule(new JavaTimeModule());
     }
 
     @Override
-    public Task save(Task task) {
+    public synchronized Task save(Task task) {
         Task toSave = task;
 
         if (toSave.id() == null) {
             toSave = toSave.withId(idGenerator.getAndIncrement());
+        } else if (toSave.id() >= idGenerator.get()) {
+            idGenerator.set(toSave.id() + 1);
         }
 
         LocalDateTime now = LocalDateTime.now();
@@ -37,6 +48,7 @@ public class InMemoryTaskStorage implements TaskStorage {
         }
 
         tasks.put(toSave.id(), toSave);
+        persistIfConfigured();
         return toSave;
     }
 
@@ -49,6 +61,15 @@ public class InMemoryTaskStorage implements TaskStorage {
     @Override
     public List<Task> findAll() {
         return List.copyOf(tasks.values());
+    }
+
+    @Override
+    public List<Task> findByWorkspaceId(Long workspaceId) {
+        if (workspaceId == null) return List.of();
+        return tasks.values().stream()
+                .filter(t -> workspaceId.equals(t.workspaceId()))
+                .sorted(Comparator.comparing(Task::id))
+                .toList();
     }
 
     @Override
@@ -84,18 +105,57 @@ public class InMemoryTaskStorage implements TaskStorage {
     }
 
     @Override
-    public boolean delete(Long id) {
+    public synchronized boolean delete(Long id) {
         if (id == null) return false;
-        return tasks.remove(id) != null;
+        boolean removed = tasks.remove(id) != null;
+        if (removed) persistIfConfigured();
+        return removed;
     }
 
     @Override
-    public void saveToFile(String filename) {
+    public synchronized boolean deletePermanently(Long id, Long workspaceId) {
+        if (id == null) return false;
+        Task target = tasks.get(id);
+        if (target == null || !target.archived() || !Objects.equals(target.workspaceId(), workspaceId)) {
+            return false;
+        }
+
+        // The task model stores relationships as ID arrays. Remove references in the same workspace
+        // before deleting the row so parent/child and dependency lists never contain dangling IDs.
+        List<Task> scopedTasks = new ArrayList<>(tasks.values());
+        for (Task current : scopedTasks) {
+            if (Objects.equals(current.id(), id) || !Objects.equals(current.workspaceId(), workspaceId)) continue;
+            Task updated = current;
+            if (updated.subtaskIds().contains(id)) updated = updated.removeSubtask(id);
+            if (updated.blockedByIds().contains(id)) updated = updated.removeBlockedBy(id);
+            if (updated.blocksIds().contains(id)) updated = updated.removeBlocks(id);
+            if (updated != current) save(updated);
+        }
+        return delete(id);
+    }
+
+    @Override
+    public synchronized void saveToFile(String filename) {
+        writeSnapshot(Path.of(filename));
+    }
+
+    private synchronized void persistIfConfigured() {
+        if (persistenceFile != null) writeSnapshot(persistenceFile);
+    }
+
+    private void writeSnapshot(Path target) {
         try {
-            objectMapper.writerWithDefaultPrettyPrinter()
-                    .writeValue(new File(filename), tasks.values());
+            Path parent = target.toAbsolutePath().getParent();
+            if (parent != null) Files.createDirectories(parent);
+            Path temp = target.resolveSibling(target.getFileName() + ".tmp");
+            objectMapper.writerWithDefaultPrettyPrinter().writeValue(temp.toFile(), tasks.values());
+            try {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException ignored) {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
         } catch (IOException e) {
-            throw new RuntimeException("Не удалось сохранить задачи: " + filename, e);
+            throw new RuntimeException("Не удалось сохранить задачи: " + target, e);
         }
     }
 
@@ -118,9 +178,10 @@ public class InMemoryTaskStorage implements TaskStorage {
         }
     }
 
-    public void clear() {
+    public synchronized void clear() {
         tasks.clear();
         idGenerator.set(1);
+        persistIfConfigured();
     }
 
     public int size() {

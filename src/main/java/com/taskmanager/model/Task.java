@@ -8,6 +8,7 @@ import java.util.Objects;
 
 public record Task(
         Long id,
+        Long workspaceId,
         String title,
         String description,
         TaskStatus status,
@@ -18,7 +19,9 @@ public record Task(
         LocalDateTime updatedAt,
         List<Long> subtaskIds,
         List<Long> blockedByIds,
-        List<Long> blocksIds
+        List<Long> blocksIds,
+        boolean archived,
+        LocalDateTime archivedAt
 ) {
     public static final int MAX_TITLE_LENGTH = 200;
     public static final int MAX_DESCRIPTION_LENGTH = 2000;
@@ -31,7 +34,28 @@ public record Task(
      *                                  id <= 0,
      *                                  updatedAt < createdAt
      */
+    /** Compatibility constructor for the previous canonical shape with workspaceId. */
+    public Task(Long id, Long workspaceId, String title, String description, TaskStatus status,
+                Long creatorId, Long assigneeId, LocalDateTime deadline,
+                LocalDateTime createdAt, LocalDateTime updatedAt,
+                List<Long> subtaskIds, List<Long> blockedByIds, List<Long> blocksIds) {
+        this(id, workspaceId, title, description, status, creatorId, assigneeId, deadline,
+                createdAt, updatedAt, subtaskIds, blockedByIds, blocksIds, false, null);
+    }
+
+    /** Compatibility constructor for legacy tasks without workspaceId. */
+    public Task(Long id, String title, String description, TaskStatus status,
+                Long creatorId, Long assigneeId, LocalDateTime deadline,
+                LocalDateTime createdAt, LocalDateTime updatedAt,
+                List<Long> subtaskIds, List<Long> blockedByIds, List<Long> blocksIds) {
+        this(id, null, title, description, status, creatorId, assigneeId, deadline,
+                createdAt, updatedAt, subtaskIds, blockedByIds, blocksIds, false, null);
+    }
+
     public Task {
+        if (workspaceId != null && workspaceId <= 0) {
+            throw new IllegalArgumentException("workspaceId должен быть положительным");
+        }
         if (title == null) {
             throw new IllegalArgumentException("Название задачи не может быть null");
         }
@@ -79,6 +103,8 @@ public record Task(
         subtaskIds = safeCopy(subtaskIds, "subtaskIds");
         blockedByIds = safeCopy(blockedByIds, "blockedByIds");
         blocksIds = safeCopy(blocksIds, "blocksIds");
+        if (archived && archivedAt == null) archivedAt = LocalDateTime.now();
+        if (!archived) archivedAt = null;
     }
 
     private static List<Long> safeCopy(List<Long> src, String fieldName) {
@@ -112,11 +138,23 @@ public record Task(
     public static Task create(String title, String description, Long creatorId) {
         LocalDateTime now = LocalDateTime.now();
         return new Task(
-                null, title, description, TaskStatus.BACKLOG,
+                null, null, title, description, TaskStatus.BACKLOG,
                 creatorId, null, null,
                 now, now,
-                List.of(), List.of(), List.of()
+                List.of(), List.of(), List.of(), false, null
         );
+    }
+
+    /** Привязывает новую задачу к рабочему пространству один раз. */
+    public Task withWorkspaceId(Long newWorkspaceId) {
+        if (newWorkspaceId == null || newWorkspaceId <= 0) {
+            throw new IllegalArgumentException("workspaceId должен быть положительным");
+        }
+        if (workspaceId != null && !workspaceId.equals(newWorkspaceId)) {
+            throw new IllegalStateException("Нельзя переносить задачу между пространствами");
+        }
+        return new Task(id, newWorkspaceId, title, description, status, creatorId, assigneeId,
+                deadline, createdAt, updatedAt, subtaskIds, blockedByIds, blocksIds, archived, archivedAt);
     }
 
     /**
@@ -136,18 +174,18 @@ public record Task(
         if (newId <= 0) {
             throw new IllegalArgumentException("newId должен быть положительным");
         }
-        return new Task(newId, title, description, status, creatorId,
+        return new Task(newId, workspaceId, title, description, status, creatorId,
                 assigneeId, deadline, createdAt, updatedAt,
-                subtaskIds, blockedByIds, blocksIds);
+                subtaskIds, blockedByIds, blocksIds, archived, archivedAt);
     }
 
     /**
      * @throws IllegalArgumentException если newTitle null/пустой/длиннее {@value MAX_TITLE_LENGTH}
      */
     public Task withTitle(String newTitle) {
-        return new Task(id, newTitle, description, status, creatorId,
+        return new Task(id, workspaceId, newTitle, description, status, creatorId,
                 assigneeId, deadline, createdAt, updatedAt,
-                subtaskIds, blockedByIds, blocksIds);
+                subtaskIds, blockedByIds, blocksIds, archived, archivedAt);
     }
 
     /**
@@ -155,9 +193,9 @@ public record Task(
      * @throws IllegalArgumentException если newDescription длиннее {@value MAX_DESCRIPTION_LENGTH}
      */
     public Task withDescription(String newDescription) {
-        return new Task(id, title, newDescription, status, creatorId,
+        return new Task(id, workspaceId, title, newDescription, status, creatorId,
                 assigneeId, deadline, createdAt, updatedAt,
-                subtaskIds, blockedByIds, blocksIds);
+                subtaskIds, blockedByIds, blocksIds, archived, archivedAt);
     }
 
     /**
@@ -167,27 +205,27 @@ public record Task(
         if (newStatus == null) {
             throw new IllegalArgumentException("Статус не может быть null");
         }
-        return new Task(id, title, description, newStatus, creatorId,
+        return new Task(id, workspaceId, title, description, newStatus, creatorId,
                 assigneeId, deadline, createdAt, updatedAt,
-                subtaskIds, blockedByIds, blocksIds);
+                subtaskIds, blockedByIds, blocksIds, archived, archivedAt);
     }
 
     /**
      * @param newAssigneeId может быть null (снять исполнителя)
      */
     public Task withAssigneeId(Long newAssigneeId) {
-        return new Task(id, title, description, status, creatorId,
+        return new Task(id, workspaceId, title, description, status, creatorId,
                 newAssigneeId, deadline, createdAt, updatedAt,
-                subtaskIds, blockedByIds, blocksIds);
+                subtaskIds, blockedByIds, blocksIds, archived, archivedAt);
     }
 
     /**
      * @param newDeadline может быть null (снять дедлайн)
      */
     public Task withDeadline(LocalDateTime newDeadline) {
-        return new Task(id, title, description, status, creatorId,
+        return new Task(id, workspaceId, title, description, status, creatorId,
                 assigneeId, newDeadline, createdAt, updatedAt,
-                subtaskIds, blockedByIds, blocksIds);
+                subtaskIds, blockedByIds, blocksIds, archived, archivedAt);
     }
 
     /**
@@ -207,27 +245,42 @@ public record Task(
         if (!now.isAfter(updatedAt)) {
             throw new IllegalArgumentException("updatedAt должен быть строго позже предыдущего");
         }
-        return new Task(id, title, description, status, creatorId,
+        return new Task(id, workspaceId, title, description, status, creatorId,
                 assigneeId, deadline, createdAt, now,
-                subtaskIds, blockedByIds, blocksIds);
+                subtaskIds, blockedByIds, blocksIds, archived, archivedAt);
+    }
+
+    /** Soft-delete: keeps the task and its relations for later recovery. */
+    public Task archive(LocalDateTime when) {
+        if (archived) return this;
+        LocalDateTime timestamp = when == null ? LocalDateTime.now() : when;
+        return new Task(id, workspaceId, title, description, status, creatorId, assigneeId,
+                deadline, createdAt, updatedAt, subtaskIds, blockedByIds, blocksIds, true, timestamp);
+    }
+
+    /** Restores a previously archived task. */
+    public Task restore() {
+        if (!archived) return this;
+        return new Task(id, workspaceId, title, description, status, creatorId, assigneeId,
+                deadline, createdAt, updatedAt, subtaskIds, blockedByIds, blocksIds, false, null);
     }
 
     private Task withSubtaskIds(List<Long> newSubtaskIds) {
-        return new Task(id, title, description, status, creatorId,
+        return new Task(id, workspaceId, title, description, status, creatorId,
                 assigneeId, deadline, createdAt, updatedAt,
-                newSubtaskIds, blockedByIds, blocksIds);
+                newSubtaskIds, blockedByIds, blocksIds, archived, archivedAt);
     }
 
     private Task withBlockedByIds(List<Long> newBlockedByIds) {
-        return new Task(id, title, description, status, creatorId,
+        return new Task(id, workspaceId, title, description, status, creatorId,
                 assigneeId, deadline, createdAt, updatedAt,
-                subtaskIds, newBlockedByIds, blocksIds);
+                subtaskIds, newBlockedByIds, blocksIds, archived, archivedAt);
     }
 
     private Task withBlocksIds(List<Long> newBlocksIds) {
-        return new Task(id, title, description, status, creatorId,
+        return new Task(id, workspaceId, title, description, status, creatorId,
                 assigneeId, deadline, createdAt, updatedAt,
-                subtaskIds, blockedByIds, newBlocksIds);
+                subtaskIds, blockedByIds, newBlocksIds, archived, archivedAt);
     }
 
     /**
@@ -320,7 +373,7 @@ public record Task(
      * @param now текущее время (передаётся снаружи для тестируемости)
      */
     public boolean isOverdue(LocalDateTime now) {
-        return deadline != null
+        return !archived && deadline != null
                 && !isDone()
                 && deadline.isBefore(now);
     }

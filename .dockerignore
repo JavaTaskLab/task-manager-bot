@@ -1,0 +1,13 @@
+.git
+.gitignore
+.idea
+.vscode
+*.iml
+.env
+.env.*
+!.env.example
+target/
+data/
+*.log
+.DS_Store
+/src/main/resources/application.properties

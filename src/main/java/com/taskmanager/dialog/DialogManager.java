@@ -6,6 +6,7 @@ import com.taskmanager.model.*;
 import com.taskmanager.service.TaskService;
 import com.taskmanager.service.UserService;
 import com.taskmanager.util.Messages;
+import com.taskmanager.workspace.WorkspaceService;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -16,10 +17,22 @@ public class DialogManager {
 
     private final TaskService taskService;
     private final UserService userService;
+    private final WorkspaceService workspaceService;
+    private final com.taskmanager.model.Workspace workspace;
+    private final Role contextRole;
 
     public DialogManager(TaskService taskService, UserService userService) {
+        this(taskService, userService, null, null, null);
+    }
+
+    public DialogManager(TaskService taskService, UserService userService,
+                         WorkspaceService workspaceService,
+                         com.taskmanager.model.Workspace workspace, Role contextRole) {
         this.taskService = taskService;
         this.userService = userService;
+        this.workspaceService = workspaceService;
+        this.workspace = workspace;
+        this.contextRole = contextRole;
     }
 
     /**
@@ -56,11 +69,23 @@ public class DialogManager {
                 case SUBTASK     -> handleSubtask(parts, userId);
                 case DEPEND      -> handleDepend(parts, userId);
                 case WHOAMI      -> handleWhoami(userId);
+                case WORKSPACE   -> handleWorkspace();
+                case MEMBERS     -> handleMembers();
+                case INVITE      -> handleInvite(parts, userId);
+                case ROLE        -> handleRole(parts, userId);
+                case REMOVE      -> handleRemove(parts, userId);
+                case LEAVE       -> handleLeave(userId);
+                case MYROLE      -> handleMyRole(userId);
+                case MYNAME      -> handleMyName(parts, userId);
+                case RENAME      -> handleRename(parts, userId);
+                case DELETE      -> handleDelete(parts, userId);
+                case RESTORE     -> handleRestore(parts, userId);
+                case ARCHIVED    -> handleArchived(userId);
+                case PURGE       -> handlePurge(parts, userId);
                 case UNKNOWN     -> Messages.get("dialog.unknown_command",
                         parts.length > 0 ? parts[0] : "");
             };
         } catch (Exception e) {
-            e.printStackTrace();
             String msg = e.getMessage();
             return Messages.get("dialog.error",
                     msg != null ? msg : e.getClass().getSimpleName());
@@ -130,25 +155,103 @@ public class DialogManager {
         return result;
     }
 
+    
     private String handleAssign(String[] parts, Long userId) {
         if (parts.length < 3) {
             return Messages.get("dialog.assign_usage");
         }
-        Long taskId = Long.parseLong(parts[1]);
-        String assigneeRef = parts[2].startsWith("@") ? parts[2].substring(1) : parts[2];
 
-        // Исполнителя можно указать по @имени или по числовому VK ID
-        User assignee = assigneeRef.matches("\\d+")
-                ? userService.findById(Long.parseLong(assigneeRef))
-                : userService.findByUsername(assigneeRef);
+        Long taskId = Long.parseLong(parts[1]);
+
+        // Собираем аргумент целиком, чтобы поддерживать имена с пробелами
+        String raw = String.join(" ",
+                Arrays.copyOfRange(parts, 2, parts.length)).strip();
+
+        List<String> quoted = extractQuoted(raw);
+        String assigneeRef = quoted.isEmpty() ? raw : quoted.get(0);
+
+        if (assigneeRef.startsWith("@")) {
+            assigneeRef = assigneeRef.substring(1);
+        }
+
+        if (assigneeRef.startsWith("id")
+                && assigneeRef.substring(2).matches("\\d+")) {
+            assigneeRef = assigneeRef.substring(2);
+        }
+
+        User assignee = resolveAssignee(assigneeRef);
 
         if (assignee == null) {
             return Messages.get("dialog.assign_user_not_found", assigneeRef);
         }
 
-        Task task = taskService.assignTask(taskId, assignee.id(), userId);
-        return Messages.get("dialog.assign_success", task.title(), assignee.username());
+        Task task = taskService.assignTask(
+                taskId, assignee.id(), userId
+        );
+
+        return Messages.get(
+                "dialog.assign_success",
+                task.title(),
+                displayNameOf(assignee.id()),
+                String.valueOf(assignee.id())
+        );
     }
+
+    private User resolveAssignee(String ref) {
+        // Поиск по VK ID
+        if (ref.matches("\\d+")) {
+            return userService.findById(Long.parseLong(ref));
+        }
+
+        // В старом режиме без рабочего пространства
+        if (workspaceService == null || workspace == null) {
+            return userService.findByUsername(ref);
+        }
+
+        String normalized = normalizeMemberName(ref);
+
+        // Ищем исключительно среди участников текущего пространства
+        List<WorkspaceMember> matches = workspaceService.members(workspace.id())
+                .stream()
+                .filter(member -> {
+                    User user = userService.findById(member.userId());
+                    if (user == null) return false;
+
+                    String displayName = member.effectiveDisplayName(user.username());
+
+                    return normalizeMemberName(displayName).equals(normalized)
+                            || normalizeMemberName(user.username()).equals(normalized);
+                })
+                .toList();
+
+        if (matches.size() > 1) {
+            String candidates = matches.stream()
+                    .map(member -> {
+                        User user = userService.findById(member.userId());
+                        return member.effectiveDisplayName(user.username())
+                                + " (VK ID: " + member.userId() + ")";
+                    })
+                    .collect(Collectors.joining("\n"));
+
+            throw new IllegalArgumentException(
+                    Messages.get("dialog.assign_name_ambiguous", ref, candidates)
+            );
+        }
+
+        if (matches.size() == 1) {
+            return userService.findById(matches.get(0).userId());
+        }
+
+        return null;
+    }
+
+    private String normalizeMemberName(String value) {
+        return value == null
+                ? ""
+                : value.strip().replaceAll("\\s+", " ")
+                        .toLowerCase(Locale.ROOT);
+    }
+
 
     private String handleStatus(String[] parts, Long userId) {
         if (parts.length < 3) {
@@ -239,7 +342,13 @@ public class DialogManager {
 
         if (task.assigneeId() != null) {
             User u = userService.findById(task.assigneeId());
-            if (u != null) sb.append(" → ").append(u.username());
+            if (u != null) {
+                sb.append(" → ")
+                .append(displayNameOf(task.assigneeId()))
+                .append(" (VK ID: ")
+                .append(String.valueOf(task.assigneeId()))
+                .append(")");
+            }
         }
         if (task.deadline() != null) {
             sb.append(" ⏰ ").append(task.deadline().toLocalDate());
@@ -283,7 +392,8 @@ public class DialogManager {
         ));
         if (t.assigneeId() != null) {
             sb.append(Messages.get("dialog.show_assignee",
-                    usernameOf(t.assigneeId())));
+                usernameOf(t.assigneeId()),
+                String.valueOf(t.assigneeId())));
         }
         if (t.deadline() != null) {
             sb.append(Messages.get("dialog.show_deadline",
@@ -330,15 +440,189 @@ public class DialogManager {
         if (user == null) {
             return Messages.get("dialog.whoami_unknown");
         }
-        return Messages.get("dialog.whoami", user.id(), user.username(), roleName(user.role()));
+        Role role = contextRole != null ? contextRole : user.role();
+        return Messages.get("dialog.whoami",
+            String.valueOf(user.id()),
+            displayNameOf(user.id()),
+            roleName(role));
+    }
+
+    private String handleWorkspace() {
+        requireWorkspaceContext();
+        String type = workspace.type() == Workspace.Type.GROUP
+                ? Messages.get("dialog.workspace_type_group")
+                : Messages.get("dialog.workspace_type_personal");
+        return Messages.get("dialog.workspace_info", workspace.name(), type, workspace.id(),
+                workspaceService.members(workspace.id()).size());
+    }
+
+    private String handleMembers() {
+        requireWorkspaceContext();
+        List<WorkspaceMember> members = workspaceService.members(workspace.id());
+        if (members.isEmpty()) return Messages.get("dialog.workspace_members_empty");
+        StringBuilder sb = new StringBuilder(Messages.get("dialog.workspace_members_header")).append("\n");
+        for (WorkspaceMember member : members) {
+            User user = userService.findById(member.userId());
+            String username = member.effectiveDisplayName(user == null ? "user_" + member.userId() : user.username());
+            sb.append(Messages.get("dialog.workspace_member_line",
+                username,
+                String.valueOf(member.userId()),
+                roleName(member.role()))).append("\n");
+        }
+        return sb.toString().stripTrailing();
+    }
+
+    private String handleMyName(String[] parts, Long actorId) {
+        requireWorkspaceContext();
+        if (parts.length < 2) return Messages.get("dialog.workspace_myname_usage");
+        String value = quotedOrJoined(parts, 1);
+        var updated = workspaceService.renameMember(workspace.id(), actorId, actorId, value);
+        return Messages.get("dialog.workspace_myname_success", updated.displayName());
+    }
+
+    private String handleRename(String[] parts, Long actorId) {
+        requireWorkspaceContext();
+        if (parts.length < 3) return Messages.get("dialog.workspace_rename_usage");
+        User target = resolveMemberTarget(parts[1], false);
+        long targetId = target.id();
+        String value = quotedOrJoined(parts, 2);
+        var updated = workspaceService.renameMember(workspace.id(), actorId, targetId, value);
+        String fallback = target == null ? "user_" + targetId : target.username();
+        return Messages.get("dialog.workspace_rename_success",
+            updated.effectiveDisplayName(fallback),
+            String.valueOf(targetId));
+    }
+
+    private String quotedOrJoined(String[] parts, int from) {
+        String rest = String.join(" ", Arrays.copyOfRange(parts, from, parts.length)).strip();
+        List<String> quoted = extractQuoted(rest);
+        return quoted.isEmpty() ? rest : quoted.get(0);
+    }
+
+    private String handleDelete(String[] parts, Long actorId) {
+        if (parts.length < 2) return Messages.get("dialog.task_delete_usage");
+        long taskId = Long.parseLong(parts[1]);
+        Task archived = taskService.archiveTask(taskId, actorId);
+        return Messages.get("dialog.task_archived_success", archived.id(), archived.title());
+    }
+
+    private String handleRestore(String[] parts, Long actorId) {
+        if (parts.length < 2) return Messages.get("dialog.task_restore_usage");
+        long taskId = Long.parseLong(parts[1]);
+        Task restored = taskService.restoreTask(taskId, actorId);
+        return Messages.get("dialog.task_restored_success", restored.id(), restored.title());
+    }
+
+    private String handleArchived(Long actorId) {
+        List<Task> archived = taskService.getArchivedTasks(actorId);
+        if (archived.isEmpty()) return Messages.get("dialog.task_archive_empty");
+        StringBuilder sb = new StringBuilder(Messages.get("dialog.task_archive_header")).append("\n");
+        for (Task task : archived) {
+            sb.append(Messages.get("dialog.task_archive_item", task.id(), task.title())).append("\n");
+        }
+        return sb.toString().stripTrailing();
+    }
+
+    /** Two-step permanent deletion: preview first, then an explicit confirmation action. */
+    private String handlePurge(String[] parts, Long actorId) {
+        if (parts.length < 2) return Messages.get("dialog.task_purge_usage");
+        long taskId = Long.parseLong(parts[1]);
+        if (parts.length == 2) {
+            Task task = taskService.getArchivedTaskForPurge(taskId, actorId);
+            return Messages.get("dialog.task_purge_confirm", task.id(), task.title(), task.id());
+        }
+
+        String action = parts[2].toLowerCase(Locale.ROOT);
+        if ("cancel".equals(action)) {
+            return Messages.get("dialog.task_purge_cancelled");
+        }
+        if (!"confirm".equals(action)) return Messages.get("dialog.task_purge_usage");
+
+        Task deleted = taskService.purgeArchivedTask(taskId, actorId);
+        return Messages.get("dialog.task_purge_success", deleted.id(), deleted.title());
+    }
+
+    private String handleInvite(String[] parts, Long actorId) {
+        if (parts.length < 2) return Messages.get("dialog.workspace_invite_usage");
+        requireGroupContext();
+        User target = resolveMemberTarget(parts[1], true);
+        var member = workspaceService.addMember(workspace.id(), actorId, target.id(), Role.EXECUTOR);
+        return Messages.get("dialog.workspace_invite_success", displayNameOf(target.id()), roleName(member.role()));
+    }
+
+    private String handleRole(String[] parts, Long actorId) {
+        if (parts.length < 3) return Messages.get("dialog.workspace_role_usage");
+        requireGroupContext();
+        User target = resolveMemberTarget(parts[1], false);
+        Role role = Role.fromString(parts[2]);
+        var updated = workspaceService.setRole(workspace.id(), actorId, target.id(), role);
+        return Messages.get("dialog.workspace_role_success", displayNameOf(target.id()), roleName(updated.role()));
+    }
+
+    private String handleRemove(String[] parts, Long actorId) {
+        if (parts.length < 2) return Messages.get("dialog.workspace_remove_usage");
+        requireGroupContext();
+        User target = resolveMemberTarget(parts[1], false);
+        String targetName = displayNameOf(target.id());
+        workspaceService.removeMember(workspace.id(), actorId, target.id());
+        return Messages.get("dialog.workspace_remove_success", targetName);
+    }
+
+    private String handleLeave(Long userId) {
+        requireWorkspaceContext();
+        workspaceService.leave(workspace.id(), userId);
+        return Messages.get("dialog.workspace_leave_success");
+    }
+
+    private String handleMyRole(Long userId) {
+        requireWorkspaceContext();
+        var member = workspaceService.member(workspace.id(), userId);
+        if (member == null) return Messages.get("dialog.workspace_not_member_short");
+        return Messages.get("dialog.workspace_my_role", roleName(member.role()));
+    }
+
+    private void requireWorkspaceContext() {
+        if (workspace == null || workspaceService == null) {
+            throw new IllegalStateException(Messages.get("dialog.workspace_not_available"));
+        }
+    }
+
+    private void requireGroupContext() {
+        requireWorkspaceContext();
+        if (workspace.type() != Workspace.Type.GROUP) {
+            throw new IllegalStateException(Messages.get("dialog.workspace_group_only"));
+        }
+    }
+
+    private User resolveMemberTarget(String raw, boolean createIfMissing) {
+        String ref = raw.startsWith("@") ? raw.substring(1) : raw;
+        if (ref.startsWith("id") && ref.substring(2).matches("\\d+")) ref = ref.substring(2);
+        User target = ref.matches("\\d+")
+                ? userService.findById(Long.parseLong(ref))
+                : userService.findByUsername(ref);
+        if (target == null && createIfMissing && ref.matches("\\d+")) {
+            long vkId = Long.parseLong(ref);
+            target = userService.getOrCreate(vkId, "user_" + vkId, Role.EXECUTOR);
+        }
+        if (target == null) throw new IllegalArgumentException(Messages.get("dialog.workspace_target_not_found", raw));
+        return target;
     }
 
     private String roleName(Role role) {
         return Messages.get("role." + role.name().toLowerCase());
     }
 
+    private String displayNameOf(Long userId) {
+        User user = userService.findById(userId);
+        String fallback = user != null ? user.username() : "user_" + userId;
+        if (workspaceService != null && workspace != null) {
+            WorkspaceMember member = workspaceService.member(workspace.id(), userId);
+            if (member != null) return member.effectiveDisplayName(fallback);
+        }
+        return fallback;
+    }
+
     private String usernameOf(Long userId) {
-        User u = userService.findById(userId);
-        return u != null ? u.username() : "?";
+        return displayNameOf(userId);
     }
 }

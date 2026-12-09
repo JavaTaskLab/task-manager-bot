@@ -1,14 +1,16 @@
+
 package com.taskmanager.model;
+
+import com.taskmanager.util.Messages;
+import java.util.Locale;
 
 /**
  * Статусы задачи.
  *
- * <p>Жизненный цикл:
- * <pre>
- *   BACKLOG → TO_DO → IN_PROGRESS → REVIEW → DONE
- *                        ↕
- *                     BLOCKED
- * </pre>
+ * Жизненный цикл:
+ * BACKLOG → TO_DO → IN_PROGRESS → REVIEW → DONE
+ *                      ↕
+ *                   BLOCKED
  */
 public enum TaskStatus {
 
@@ -25,14 +27,25 @@ public enum TaskStatus {
         this.displayName = displayName;
     }
 
+    /**
+     * Возвращает название статуса на выбранном языке.
+     * Если перевод отсутствует, используется русский вариант.
+     */
     public String getDisplayName() {
-        return displayName;
+        String key = "status." + name().toLowerCase(Locale.ROOT);
+        String translated = Messages.get(key);
+
+        if (translated == null
+                || translated.isBlank()
+                || translated.equals("!" + key + "!")) {
+            return displayName;
+        }
+
+        return translated;
     }
 
-    // Проверки состояния
-
     /**
-     * Финальный статус? (из него нельзя выйти)
+     * Финальный статус?
      */
     public boolean isFinal() {
         return this == DONE;
@@ -46,7 +59,7 @@ public enum TaskStatus {
     }
 
     /**
-     * Задача «открыта»? (не завершена)
+     * Задача открыта?
      */
     public boolean isOpen() {
         return this != DONE;
@@ -59,20 +72,8 @@ public enum TaskStatus {
         return this == TO_DO || this == BACKLOG;
     }
 
-    // Переходы
-
     /**
-     * Разрешён ли переход в новый статус?
-     *
-     * <p>Матрица переходов:
-     * <pre>
-     *   BACKLOG     → TO_DO
-     *   TO_DO       → IN_PROGRESS, BACKLOG
-     *   IN_PROGRESS → REVIEW, BLOCKED, TO_DO
-     *   REVIEW      → DONE, IN_PROGRESS
-     *   BLOCKED     → IN_PROGRESS, TO_DO
-     *   DONE        → (финал)
-     * </pre>
+     * Проверка допустимости перехода.
      */
     public boolean canTransitionTo(TaskStatus newStatus) {
         if (newStatus == null) return false;
@@ -80,31 +81,38 @@ public enum TaskStatus {
 
         return switch (this) {
             case BACKLOG -> newStatus == TO_DO;
-            case TO_DO -> newStatus == IN_PROGRESS || newStatus == BACKLOG;
-            case IN_PROGRESS -> newStatus == REVIEW
-                             || newStatus == BLOCKED
-                             || newStatus == TO_DO;
-            case REVIEW -> newStatus == DONE
-                        || newStatus == IN_PROGRESS;
-            case BLOCKED -> newStatus == IN_PROGRESS
-                         || newStatus == TO_DO;
+            case TO_DO ->
+                    newStatus == IN_PROGRESS || newStatus == BACKLOG;
+            case IN_PROGRESS ->
+                    newStatus == REVIEW
+                    || newStatus == BLOCKED
+                    || newStatus == TO_DO;
+            case REVIEW ->
+                    newStatus == DONE || newStatus == IN_PROGRESS;
+            case BLOCKED ->
+                    newStatus == IN_PROGRESS || newStatus == TO_DO;
             case DONE -> false;
         };
     }
 
-    // Парсинг
-
     /**
-     * @throws IllegalArgumentException если value null/пустой/неизвестный
+     * Преобразование строки в статус.
      */
     public static TaskStatus fromString(String value) {
         if (value == null || value.isBlank()) {
-            throw new IllegalArgumentException("Статус не может быть пустым");
+            throw new IllegalArgumentException(
+                    "Статус не может быть пустым"
+            );
         }
+
         try {
-            return TaskStatus.valueOf(value.strip().toUpperCase());
+            return TaskStatus.valueOf(
+                    value.strip().toUpperCase(Locale.ROOT)
+            );
         } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("Неизвестный статус: " + value);
+            throw new IllegalArgumentException(
+                    "Неизвестный статус: " + value
+            );
         }
     }
 }
